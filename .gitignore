@@ -1,0 +1,22 @@
+# Input data (never commit the raw CSV)
+data/*.csv
+*.csv
+
+# Challenge instructions / local AI context
+CLAUDE.md
+.claude/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Generated database
+*.db
+*.sqlite
+*.sqlite3
+
+# OS / editor
+.DS_Store
+.vscode/
