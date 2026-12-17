@@ -52,10 +52,14 @@ print(f"Dates that could not be parsed: {missing_dates}")
 assert missing_dates == 0, "some dates match none of the three formats"
 
 # --- Step 4b: standardize text ---
-# trim + lowercase every text column except identifiers and already formatted values
-not_free_text = ["transaction_id", "transaction_time", "postal_code"]
-text_columns = [c for c in df.columns
-                if df[c].dtype == "str" and c not in not_free_text]
+# trim + lowercase the free-text columns (ids, time and postal code are left as they are)
+text_columns = [
+    "transaction_status", "store_name", "store_location", "store_type", "district_name",
+    "customer_name", "customer_email", "customer_loyalty_status",
+    "product_name", "product_category", "product_subcategory", "product_brand",
+    "product_department", "supplier_name", "discount_applied", "payment_method",
+    "sales_staff_name", "promotion_name",
+]
 for column in text_columns:
     df[column] = df[column].str.strip().str.lower()
 

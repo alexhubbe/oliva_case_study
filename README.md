@@ -4,7 +4,7 @@ A flat CSV of retail sales from stores in Munich, modelled as a star schema and 
 
 ## Setup and run
 
-Requirements: Python 3.11 or newer (tested with 3.13). The only package is pandas; SQLite comes with Python, so no database server is needed.
+Requirements: Python 3.10 or newer (tested with Python 3.10 + pandas 2.3 and Python 3.13 + pandas 3). The only package is pandas; SQLite comes with Python, so no database server is needed.
 
 ```bash
 python -m venv .venv
