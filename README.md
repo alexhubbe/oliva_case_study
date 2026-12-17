@@ -4,7 +4,7 @@ Solution to the Junior Data Engineer coding challenge: a flat, denormalized CSV 
 
 ## Setup and run
 
-Requirements: Python 3. Nothing else is needed, because SQLite comes with Python.
+Requirements: Python 3.11 or newer (tested with 3.13). The only package is pandas (see `requirements.txt`); SQLite comes with Python, so no database server is needed.
 
 ```bash
 python -m venv .venv
@@ -35,7 +35,6 @@ data/                  # input CSV (git-ignored)
 sql/schema.sql         # idempotent DDL
 src/                   # pipeline code (extract, transform, load)
 run_pipeline.py        # single entry point
-docs/                  # data model, ERD (Mermaid), data-quality notes
 ```
 
 ## Pipeline
@@ -67,7 +66,7 @@ The dimensions (store, product, customer, staff, promotion, date) are small and 
 |---|---|
 | `fact_sales` | One row per sales line: the measures (quantity, prices, discount, amounts, tax) and the keys to all dimensions. Transaction status, payment method and time are attributes of the transaction and stay in the fact table. |
 | `dim_store` | One row per store, including its district and postal code (each store has exactly one district and postal code; a district has several stores). |
-| `dim_product` | One row per product, including category hierarchy, brand and supplier (each product comes from exactly one supplier). |
+| `dim_product` | One row per product, including category hierarchy, brand, supplier (each product comes from exactly one supplier) and list price `base_price`. |
 | `dim_customer` | One row per customer id, plus the member `-1` "unknown" for guest purchases. |
 | `dim_sales_staff` | One row per sales staff member. |
 | `dim_promotion` | One row per promotion, plus the member `-2` "no promotion". |
@@ -110,7 +109,6 @@ erDiagram
         INTEGER dq_flags_key FK
         INTEGER quantity
         REAL    unit_price
-        REAL    base_price
         REAL    discount_rate
         INTEGER discount_applied
         REAL    total_amount
@@ -138,6 +136,7 @@ erDiagram
         TEXT    product_department
         INTEGER supplier_id
         TEXT    supplier_name
+        REAL    base_price
     }
     dim_customer {
         INTEGER customer_key PK
@@ -180,7 +179,7 @@ erDiagram
 
 ### Design notes
 
-- `base_price` stays in the fact table as the list price at the time of sale. In this data it is constant per product, but keeping it per sale protects the history if list prices change.
+- `base_price` is the list price and is an attribute of `dim_product`: it is constant per product (46 values for 46 products). The price actually paid (`unit_price`, after discount) is a measure of the sale and stays in the fact table. If list prices change in future loads, `dim_product` would get a new version (SCD type 2), like any other attribute.
 - `transaction_status`, `payment_method` and `transaction_time` are low-cardinality attributes of the transaction and are stored directly in the fact table instead of separate dimensions.
 
 `raw_sales` is an auxiliary table holding the CSV exactly as delivered (loaded before any cleaning). It is not part of the star schema.
@@ -229,6 +228,7 @@ Things I believe about the data but cannot prove from the CSV alone. If one of t
 
 ### Customers
 
+- The challenge mentions customer demographics, but the CSV contains only name, email and loyalty status: there are no demographic attributes (age, gender, address). The store's district describes where the sale happened, not where the customer lives, so it is not used as customer information. `dim_customer` therefore has no demographic columns.
 - Customers are not deduplicated. Each `customer_id` has exactly one name, but some people appear under more than one id (same email, sometimes with `#` instead of `@`), and some ids that share a name belong to different people. Merging by name would combine different people.
 
 ## Data quality
@@ -260,7 +260,7 @@ Order of the rules in the pipeline: `unit_price_inferred` → `quantity_inferred
 
 #### Why `total_amount` is recalculated
 
-2.9% of rows (1,016 of 35,612) have a stored `total_amount` that differs from `quantity * unit_price` by more than one cent, so the difference is not rounding. The difference is always within ±20% of the recalculated value and shows no clear pattern, which looks like random noise in the stored total. There is no evident link between the mismatches and specific promotions: the mismatch rate is similar with and without a promotion and across the 5 promotions. In 972 of the 1,016 rows, unit price is within 2 SD (log scale) of the distribution in the consistent rows, about the rate expected for normal data, so the inputs look reliable and the stored total does not. TODO: same check for quantity.
+2.9% of rows (1,016 of 35,612) have a stored `total_amount` that differs from `quantity * unit_price` by more than one cent, so the difference is not rounding. The difference is always within ±20% of the recalculated value and shows no clear pattern, which looks like random noise in the stored total. There is no evident link between the mismatches and specific promotions: the mismatch rate is similar with and without a promotion and across the 5 promotions. In 972 of the 1,016 rows, unit price is within 2 SD (log scale) of the distribution in the consistent rows, about the rate expected for normal data, so the inputs look reliable and the stored total does not.
 
 **Decision:** recompute `total_amount` (and `tax_amount`) from the inputs for all rows, so the measures are internally consistent; affected rows are flagged `total_recalculated`. Original values remain available in `raw_sales`. In a real project I would confirm the source of truth with the business.
 
@@ -333,7 +333,7 @@ Applied after lowercasing.
 
 ### Outliers (not flagged)
 
-No statistical outlier flag is applied: no business rule is violated, and the right threshold depends on the analysis, so the data consumer should choose it. Outliers are assumed to be real until proven otherwise. For reference, the EDA found 44 rows whose unit price is beyond 2 SD (log scale) of the overall distribution; a domain expert should review them. TODO: quantity.
+No statistical outlier flag is applied: no business rule is violated, and the right threshold depends on the analysis, so the data consumer should choose it. Outliers are assumed to be real until proven otherwise. For reference, the EDA found 44 rows whose unit price is beyond 2 SD (log scale) of the overall distribution; a domain expert should review them.
 
 ### Original values are preserved
 
