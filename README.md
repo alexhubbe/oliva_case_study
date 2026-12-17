@@ -77,7 +77,7 @@ The dimensions (store, product, customer, staff, promotion, date) are small and 
 ### Keys
 
 - **Surrogate keys** (`*_key`, INTEGER) are the primary keys of the dimensions. They are assigned by sorting on the source id and numbering from 1, so a full reload always produces the same keys. The source id is kept in the dimension as a `UNIQUE` natural key.
-- **Special members** have negative keys: `-1` = "unknown" (customer), `-2` = "no promotion". Fact foreign keys are never NULL.
+- **Special members** have negative keys: `-1` = "unknown" (customer), `-2` = "no promotion". They use the same negative value as source id (`customer_id = -1`, `promotion_id = -2`), so the source id column is never NULL either. Fact foreign keys are never NULL.
 - `dim_date` uses the date as key in the form `YYYYMMDD` (e.g. `20250131`).
 - `fact_sales` uses `transaction_id` (unique in the source) as primary key.
 - **Safeguard:** after building each dimension the pipeline checks that the source id is unique (the `UNIQUE` constraint enforces it again in the database), and that the number of fact rows does not change after each join. If a source id ever had conflicting attributes, the pipeline stops with a clear error instead of loading duplicated rows.
@@ -357,4 +357,5 @@ WHERE q.total_recalculated = 1;
 - **Meaning of `invoice_number`**: clarify with the business what it represents.
 - **Source of truth for amounts**: confirm with the business whether the stored `total_amount` or its inputs are correct.
 - **Data-quality log**: add a separate `dq_issues` table (one row per issue: row id, column, rule, original value, new value) and automated tests (e.g. unique keys, no orphan foreign keys, as dbt tests would do).
+- **Prevent errors at the source**: feed the data-quality findings back to the owners of the source system, so that errors are prevented where the data is created (e.g. quantity must be positive and present, unit price required, a single spelling per category).
 - **Evidence notebook**: a clean, reproducible analysis notebook with the code behind each finding and assumption in this README.
