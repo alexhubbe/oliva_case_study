@@ -65,11 +65,13 @@ CREATE TABLE IF NOT EXISTS dim_dq_flags (
     unit_price_inferred        INTEGER NOT NULL CHECK (unit_price_inferred IN (0, 1)),
     quantity_inferred          INTEGER NOT NULL CHECK (quantity_inferred IN (0, 1)),
     quantity_missing           INTEGER NOT NULL CHECK (quantity_missing IN (0, 1)),
+    discount_rate_invalid      INTEGER NOT NULL CHECK (discount_rate_invalid IN (0, 1)),
     quantity_sign_corrected    INTEGER NOT NULL CHECK (quantity_sign_corrected IN (0, 1)),
+    quantity_implausible       INTEGER NOT NULL CHECK (quantity_implausible IN (0, 1)),
     total_recalculated         INTEGER NOT NULL CHECK (total_recalculated IN (0, 1)),
     discount_applied_corrected INTEGER NOT NULL CHECK (discount_applied_corrected IN (0, 1)),
-    UNIQUE (unit_price_inferred, quantity_inferred, quantity_missing,
-            quantity_sign_corrected, total_recalculated, discount_applied_corrected)
+    UNIQUE (unit_price_inferred, quantity_inferred, quantity_missing, discount_rate_invalid,
+            quantity_sign_corrected, quantity_implausible, total_recalculated, discount_applied_corrected)
 );
 
 -- One row per product sold in one transaction (grain: transaction_id).
@@ -93,7 +95,7 @@ CREATE TABLE IF NOT EXISTS fact_sales (
     -- measures
     quantity           INTEGER CHECK (quantity > 0),          -- NULL allowed: rule quantity_missing
     unit_price         REAL    NOT NULL CHECK (unit_price > 0),
-    discount_rate      REAL    NOT NULL CHECK (discount_rate BETWEEN 0 AND 1),
+    discount_rate REAL NOT NULL CHECK (discount_rate >= 0 AND discount_rate < 1),
     discount_applied   INTEGER NOT NULL CHECK (discount_applied IN (0, 1)),
     total_amount       REAL    NOT NULL CHECK (total_amount > 0),
     tax_rate           REAL    NOT NULL CHECK (tax_rate BETWEEN 0 AND 1),

@@ -18,13 +18,13 @@ The pipeline is idempotent: running it again rebuilds the same tables without du
 
 ### Connect to the database
 
-TODO: database file name.
+The pipeline creates the SQLite database file `munich_retail.db` in the project root (it is not committed; run the pipeline to create it).
 
 ```bash
-sqlite3 <db_file>
+sqlite3 munich_retail.db
 ```
 
-Any SQLite client also works (DB Browser for SQLite, the VS Code SQLite extension, DBeaver), as does Python: `sqlite3.connect("<db_file>")`.
+Any SQLite client also works (DB Browser for SQLite, the VS Code SQLite extension, DBeaver), as does Python: `sqlite3.connect("munich_retail.db")`.
 
 Note: SQLite only enforces foreign keys when `PRAGMA foreign_keys = ON;` is set on the connection. The pipeline sets it; set it yourself if you load data manually.
 
@@ -33,8 +33,9 @@ Note: SQLite only enforces foreign keys when `PRAGMA foreign_keys = ON;` is set 
 ```
 data/                  # input CSV (git-ignored)
 sql/schema.sql         # idempotent DDL
-src/                   # pipeline code (extract, transform, load)
-run_pipeline.py        # single entry point
+run_pipeline.py        # the whole pipeline: extract, clean, transform, load (single entry point)
+requirements.txt       # Python dependencies (pandas)
+README.md              # this document
 ```
 
 ## Pipeline
@@ -46,7 +47,7 @@ run_pipeline.py        # single entry point
   3. excludes the test store (store 6, 5,154 rows; see *Assumptions*) before any cleaning, so that all data-quality rules and counts refer to real sales only;
   4. cleans the data with pandas (see *Data quality*);
   5. builds the dimension and fact tables and inserts them into the tables created by the schema script;
-  6. prints a summary: rows read, rows excluded, rows loaded per table and counts per data-quality flag.
+  6. prints a summary: rows read, rows excluded, counts per data-quality flag and rows loaded per table (see *Pipeline output*).
 - **Idempotent load.** Each run empties the model tables (fact first, then dimensions) and inserts the new data (dimensions first, then fact), so running it again gives the same result without duplicates. Data is inserted into the existing tables (`to_sql(if_exists="append")`), so the constraints from the schema script are always enforced.
 - `raw_sales` is the only table created directly by pandas: it is a raw copy of the CSV, outside the dimensional model.
 
@@ -67,7 +68,7 @@ The dimensions (store, product, customer, staff, promotion, date) are small and 
 | `fact_sales` | One row per sales line: the measures (quantity, prices, discount, amounts, tax) and the keys to all dimensions. Transaction status, payment method and time are attributes of the transaction and stay in the fact table. |
 | `dim_store` | One row per store, including its district and postal code (each store has exactly one district and postal code; a district has several stores). |
 | `dim_product` | One row per product, including category hierarchy, brand, supplier (each product comes from exactly one supplier) and list price `base_price`. |
-| `dim_customer` | One row per customer id, plus the member `-1` "unknown" for guest purchases. |
+| `dim_customer` | One row per customer id, plus the member `-1` "unknown" for rows without `customer_id`. |
 | `dim_sales_staff` | One row per sales staff member. |
 | `dim_promotion` | One row per promotion, plus the member `-2` "no promotion". |
 | `dim_date` | One row per calendar day from the first to the last sale (also days without sales), with year, month, weekday and weekend flag. |
@@ -169,7 +170,9 @@ erDiagram
         INTEGER unit_price_inferred
         INTEGER quantity_inferred
         INTEGER quantity_missing
+        INTEGER discount_rate_invalid
         INTEGER quantity_sign_corrected
+        INTEGER quantity_implausible
         INTEGER total_recalculated
         INTEGER discount_applied_corrected
     }
@@ -204,7 +207,8 @@ Things I believe about the data but cannot prove from the CSV alone. If one of t
 - `total_amount` is `quantity * unit_price` (inferred from the data; the formula was not given).
 - When `total_amount` and its inputs disagree, `quantity` and `unit_price` are more reliable than the stored `total_amount` (see rule `total_recalculated`).
 - `total_amount` is net. Tax is added on top: `tax_amount = total_amount * tax_rate`, and `tax_rate` is always 19%. When `total_amount` is recalculated, `tax_amount` is recalculated with it, so the two always stay consistent.
-- `discount_rate` is the reliable source for discounts, because it is consistent with the prices in every row. `discount_applied` is not: 257 rows have `discount_applied = False` although `discount_rate > 0` (there are no rows with `True` and no discount). It is therefore recalculated as `discount_rate > 0` (see rule `discount_applied_corrected`).
+- `discount_rate` is a fraction of the list price (0.15 = 15%), so it must lie between 0 and 1. A discount of 100% would mean the item was given away; this does not fit a sales record, so 100% or more is treated as invalid. Valid discounts are 0 (about 70% of sales) or between 5% and 30%. In 373 rows (1.0%) `discount_rate` is 100% to 200%, which makes `unit_price` zero or negative and the total negative. The real discount cannot be recovered, but `base_price` is reliable, so these rows are kept with no discount (`discount_rate = 0`, `unit_price = base_price`) and flagged (see rule `discount_rate_invalid`). The error is bounded: valid discounts never exceed 30%.
+- Apart from these rows, `discount_rate` is the reliable source for discounts, because it is consistent with the prices in every row. `discount_applied` is not: 257 rows have `discount_applied = False` although `discount_rate > 0` (there are no rows with `True` and no discount). It is therefore recalculated as `discount_rate > 0` (see rule `discount_applied_corrected`).
 
 ### Quantity
 
@@ -213,7 +217,7 @@ Things I believe about the data but cannot prove from the CSV alone. If one of t
 
 ### Missing values and special members
 
-- Rows without `customer_id` (8,380 rows, 23.5%) are purchases by customers without an account (guest purchases); they point to the "unknown" customer.
+- Rows without `customer_id` (8,380 rows, 23.5%) point to the "unknown" customer. Most look like purchases by customers without an account (guest purchases), but 1,176 of the loaded rows carry the name of a known customer. Their id is not recovered: names and emails are not reliable identifiers here (some emails belong to more than one id, see *Customers*), so this would require the customer deduplication listed under *What I'd do with more time*.
 - A missing `promotion_id`/`promotion_name` means that no promotion was applied, not that the promotion is unknown. These rows point to the "no promotion" member (key `-2`). This affects 22,871 of the 30,458 rows loaded (75.1%). `promotion_id` and `promotion_name` are always missing together, which fits a deliberate "no promotion" rather than random data loss. Promotions and discounts are independent: 6,923 rows without a promotion have a discount, and most promotion rows have none, so a discount alone does not imply a missing promotion.
 - Other missing keys and descriptive attributes mean "unknown": missing keys point to an "unknown" dimension member (key `-1`), and missing text attributes become "unknown". Missing numeric values follow the rules in *Data quality*.
 
@@ -224,6 +228,7 @@ Things I believe about the data but cannot prove from the CSV alone. If one of t
 ### Dimension attributes and history
 
 - When an id has several name variants, they refer to the same entity; the dimension keeps the most complete name, not the abbreviation.
+- Each dimension row takes, per id, the **most recent non-empty value** of each attribute (by transaction date and time). This matters because some attributes are empty in some rows only: e.g. `customer_email` is missing in 1,187 rows of customers whose email is known from other rows.
 - Within the observed period (Oct 2024 – May 2025, about 8 months), no dimension attribute changes: each store, product, customer, district, promotion and staff member has one set of attributes, apart from spelling variants. Each id therefore has a single version, and the dimensions are loaded as SCD type 1. This is an observation for this load, not a claim that attributes never change: with incremental loads in production, I would track attributes that are likely to change (e.g. `customer_loyalty_status`) as SCD type 2. The surrogate keys already allow this.
 
 ### Customers
@@ -239,7 +244,7 @@ Things I believe about the data but cannot prove from the CSV alone. If one of t
 2. **The fact and dimension tables contain only cleaned values.**
 3. **Row-level flags.** Rules that change a number or the meaning of a row are recorded as flags. Because one row can have several flags, they are stored in a junk dimension `dim_dq_flags`: one row per combination of flags that occurs in the data, with one True/False column per flag. The fact table has a single foreign key `dq_flags_key`; the combination with no flags means the row is unchanged.
 4. **Standardization.** Changes that do not alter a value's meaning (types, casing, formats) are not flagged; they are listed in *Cleaning by column*. Values that are merged into one category appear in *Value mappings*.
-5. **No data is dropped or flagged because it looks unusual.** Flags mark only what the pipeline changed or what breaks a business rule. Statistical outliers are kept as they are (see *Outliers*). The only excluded rows are the test store's.
+5. **No data is dropped or flagged because it looks unusual.** Flags mark only what the pipeline changed or what breaks a business rule (e.g. an implausible quantity). Statistical outliers are kept as they are (see *Outliers*). The only excluded rows are the test store's.
 
 ### Issues and rules
 
@@ -252,11 +257,44 @@ Things I believe about the data but cannot prove from the CSV alone. If one of t
 | `discount_applied` | Missing | Calculate as `discount_rate > 0` | `discount_applied_corrected` | 1,756 (4.9%) |
 | `quantity` | Missing, and `total_amount / unit_price` is a whole number | `quantity = round(total_amount / unit_price)` | `quantity_inferred` | 118 (0.3%) |
 | `quantity` | Missing, and the ratio is not a whole number | Quantity stays NULL; the stored `total_amount` is kept | `quantity_missing` | 3 (<0.1%) |
+| `discount_rate`, `unit_price` | Discount of 100% or more (100%–200%), giving a zero or negative price | `discount_rate = 0`, `unit_price = base_price`; total recalculated | `discount_rate_invalid` | 373 (1.0%) |
+| `quantity` | Implausibly large (1,028 to 9,963 units; valid sales have 1–5, no values in between) | Flag only, value kept; threshold `MAX_PLAUSIBLE_QUANTITY = 100` | `quantity_implausible` | 164 (0.5%) |
 | `quantity` | Negative value (−1 to −5) in sales that are not returns | Take the absolute value, before recalculating `total_amount` | `quantity_sign_corrected` | 190 (0.5%) |
 
 Percentages refer to all 35,612 rows of the CSV, before store 6 is excluded; the fact table has 30,458 rows. One row can match several rules (e.g. a negative quantity also changes the total), so the final counts per flag come from the pipeline, which prints a summary with the same flag names at the end.
 
-Order of the rules in the pipeline: `unit_price_inferred` → `quantity_inferred` → `quantity_sign_corrected` → `total_recalculated` → `discount_applied_corrected`.
+Order of the rules in the pipeline: `unit_price_inferred` → `quantity_inferred` → `discount_rate_invalid` → `quantity_sign_corrected` → `quantity_implausible` → `total_recalculated` → `discount_applied_corrected`. Missing inputs are filled first from the stored values (which are consistent with each other), then wrong values are fixed, then totals are recalculated.
+
+### Pipeline output (loaded data)
+
+The pipeline prints the counts below at the end of each run, with the same flag names. They refer to the 30,458 rows in `fact_sales` (store 6 excluded), so they differ from the CSV-wide counts above; `total_recalculated` also includes the 327 loaded rows whose total changed because of `discount_rate_invalid`.
+
+| Flag | Rows in `fact_sales` | Share |
+|---|---|---|
+| `unit_price_inferred` | 99 | 0.3% |
+| `quantity_inferred` | 103 | 0.3% |
+| `quantity_missing` | 3 | 0.0% |
+| `discount_rate_invalid` | 328 | 1.1% |
+| `quantity_sign_corrected` | 171 | 0.6% |
+| `quantity_implausible` | 134 | 0.4% |
+| `total_recalculated` | 1,445 | 4.7% |
+| `discount_applied_corrected` | 1,603 | 5.3% |
+| no flag (unchanged rows) | 27,268 | 89.5% |
+
+`dim_dq_flags` has 25 rows (the flag combinations that occur). Rows loaded per table: `fact_sales` 30,458; `dim_date` 211; `dim_store` 5; `dim_product` 46; `dim_customer` 35 (34 customers + "unknown"); `dim_sales_staff` 10; `dim_promotion` 6 (5 promotions + "no promotion"); `raw_sales` 35,612.
+
+Example: revenue per store of completed sales, without implausible quantities:
+
+```sql
+SELECT s.store_name, ROUND(SUM(f.total_amount), 2) AS revenue
+FROM fact_sales f
+JOIN dim_store    s ON s.store_key    = f.store_key
+JOIN dim_dq_flags q ON q.dq_flags_key = f.dq_flags_key
+WHERE f.transaction_status = 'completed'
+  AND q.quantity_implausible = 0
+GROUP BY s.store_name
+ORDER BY revenue DESC;
+```
 
 #### Why `total_amount` is recalculated
 
@@ -301,10 +339,10 @@ All text columns are trimmed and lowercased. This unifies casing variants (e.g. 
 | `product_department` | TEXT | trim + lower; missing → "unknown" (see below) |
 | `supplier_id` | INTEGER | none |
 | `supplier_name` | TEXT | trim + lower; mapping (see below) |
-| `quantity` | INTEGER | rules `quantity_inferred`, `quantity_sign_corrected`, `quantity_missing` |
+| `quantity` | INTEGER | rules `quantity_inferred`, `quantity_sign_corrected`, `quantity_missing`, `quantity_implausible` |
 | `unit_price` | REAL | rule `unit_price_inferred` |
 | `base_price` | REAL | none |
-| `discount_rate` | REAL | none (reliable source for discounts) |
+| `discount_rate` | REAL | rule `discount_rate_invalid` |
 | `discount_applied` | INTEGER (0/1) | rule `discount_applied_corrected` |
 | `total_amount` | REAL | rule `total_recalculated` |
 | `tax_rate` | REAL | none (always 0.19) |
@@ -333,7 +371,16 @@ Applied after lowercasing.
 
 ### Outliers (not flagged)
 
-No statistical outlier flag is applied: no business rule is violated, and the right threshold depends on the analysis, so the data consumer should choose it. Outliers are assumed to be real until proven otherwise. For reference, the EDA found 44 rows whose unit price is beyond 2 SD (log scale) of the overall distribution; a domain expert should review them.
+No *statistical* outlier flag is applied: the right threshold depends on the analysis, so the data consumer should choose it. Values that are not plausible for the business are different and are flagged: see `quantity_implausible` below. Outliers are assumed to be real until proven otherwise. For reference, the EDA found 44 rows whose unit price is beyond 2 SD (log scale) of the overall distribution; a domain expert should review them.
+
+### Implausible quantities (`quantity_implausible`)
+
+164 rows (0.5%) have a quantity of 1,028 to 9,963 units, while all other sales have 1 to 5 units and no value lies in between. In the loaded data these rows are about 94% of the revenue, so any unfiltered sum would mostly measure them.
+
+- They are not bulk or B2B purchases: they are spread evenly across all customers (about 0.5% of each customer's purchases, next to hundreds of normal ones), all five retail stores, almost all products and all months, with the same share of discounts and statuses as other sales.
+- The stored `total_amount` matches the large quantity in about 95% of these rows, so the total cannot be used to recover the true quantity.
+- **Decision:** keep the value and flag it. Analyses of revenue should filter with `WHERE quantity_implausible = 0` (via `dim_dq_flags`).
+- **Threshold:** a business rule, `MAX_PLAUSIBLE_QUANTITY = 100`, set in the empty gap between 5 and 1,028 (any value there gives the same result). An IQR rule was rejected: with Q1 = 1 and Q3 = 2 the IQR is so small that 2 × IQR would flag normal sales of 5 units, and the threshold would change from load to load. In production I would agree the value with the business.
 
 ### Original values are preserved
 
@@ -355,7 +402,7 @@ WHERE q.total_recalculated = 1;
 - **Time dimension**: a `dim_time` (e.g. hour, part of day, business hours) to analyse sales by time of day; for now the time is kept as an attribute of the fact table.
 - **Public holidays**: add Bavarian public holidays to the date dimension (needs an external calendar), to separate working days from holidays.
 - **Meaning of `invoice_number`**: clarify with the business what it represents.
-- **Source of truth for amounts**: confirm with the business whether the stored `total_amount` or its inputs are correct.
+- **Source of truth for amounts**: confirm with the business whether the stored `total_amount` or its inputs are correct, and recover the true quantity and discount of the rows flagged `quantity_implausible` and `discount_rate_invalid`.
 - **Data-quality log**: add a separate `dq_issues` table (one row per issue: row id, column, rule, original value, new value) and automated tests (e.g. unique keys, no orphan foreign keys, as dbt tests would do).
 - **Prevent errors at the source**: feed the data-quality findings back to the owners of the source system, so that errors are prevented where the data is created (e.g. quantity must be positive and present, unit price required, a single spelling per category).
 - **Evidence notebook**: a clean, reproducible analysis notebook with the code behind each finding and assumption in this README.
