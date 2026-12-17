@@ -22,9 +22,11 @@ conn.executescript(schema_sql)
 print("Schema created.")
 
 # 4. Import the Data and save the raw version
-df_raw = pd.read_csv(DATA,dtype=str) #make sure we have a precise copy of the original data
+#make sure we have a precise copy of the original data
+df_raw = pd.read_csv(DATA,dtype=str) 
 df_raw.to_sql("raw_sales", conn, if_exists="replace", index=False)
 
+#drop columns/lines with issues
 df = df_raw.loc[df_raw["store_id"] != "6"].drop(columns=["invoice_number"]).copy()
 print(f"Rows read: {len(df_raw)}, excluded (test store 6): {len(df_raw) - len(df)}, kept: {len(df)}")
 
@@ -36,6 +38,7 @@ numeric_columns = [
     "supplier_id", "sales_staff_id", "district_id",
 ]
 for column in numeric_columns:
+    # no errors="coerce": unexpected text stops the pipeline instead of silently becoming NaN
     df[column] = pd.to_numeric(df[column])
 
 # transaction_date comes in three formats; each conversion only parses its own format
@@ -67,7 +70,7 @@ df["customer_email"] = df["customer_email"].str.replace("#", "@")
 
 print("Text columns standardized:", len(text_columns))
 print("")
-print("columns where several spellings were merged")
+print("columns where different spellings were merged")
 for column in ["transaction_status", "store_type", "payment_method"]:
     print(f"  {column}: {sorted(df[column].dropna().unique())}")
 
@@ -112,7 +115,7 @@ df["quantity_implausible"] = (df["quantity"] > MAX_PLAUSIBLE_QUANTITY).astype(in
 computed_total = (df["quantity"] * df["unit_price"]).round(2)
 has_quantity = df["quantity"].notna()
 total_differs = df["total_amount"].isna() | ((df["total_amount"] - computed_total).abs() > 0.01)
-df.loc[has_quantity, "total_amount"] = computed_total
+df.loc[has_quantity, "total_amount"] = computed_total # quantity_missing rows keep their stored total
 df["tax_amount"] = (df["total_amount"] * df["tax_rate"]).round(2)
 df["total_recalculated"] = (has_quantity & total_differs).astype(int)
 
@@ -125,6 +128,7 @@ df["discount_applied"] = correct_discount.astype(int)
 # quantity becomes an integer column that allows empty values
 df["quantity"] = df["quantity"].astype("Int64")
 
+# quick check
 flag_columns = ["unit_price_inferred", "quantity_inferred", "quantity_missing", "discount_rate_invalid",
                 "quantity_sign_corrected", "quantity_implausible", "total_recalculated",
                 "discount_applied_corrected"]
@@ -141,7 +145,7 @@ df = df.sort_values(["transaction_date", "transaction_time"])
 def build_dimension(id_column, attribute_columns, key_column):
     """One row per id with the most recent non-empty value of each attribute,
     sorted by id, with a surrogate key starting at 1."""
-    dim = df.groupby(id_column)[attribute_columns].last().reset_index()  # rows with an empty id are skipped
+    dim = df.groupby(id_column)[attribute_columns].last().reset_index()  # last() = most recent non-empty value per column (like COALESCE); rows with an empty id are dropped
     dim = dim.sort_values(id_column)
     dim.insert(0, key_column, range(1, len(dim) + 1))
     return dim
@@ -158,7 +162,7 @@ dim_product = build_dimension(
     ["product_name", "product_category", "product_subcategory", "product_brand",
      "product_department", "supplier_id", "supplier_name", "base_price"],
     "product_key")
-dim_product["product_department"] = dim_product["product_department"].fillna("unknown")
+dim_product["product_department"] = dim_product["product_department"].fillna("unknown") # 5 products never have a department in any row, so last() can't fill it
 
 dim_customer = build_dimension(
     "customer_id",

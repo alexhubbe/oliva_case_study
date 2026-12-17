@@ -95,9 +95,20 @@ CREATE TABLE IF NOT EXISTS fact_sales (
     -- measures
     quantity           INTEGER CHECK (quantity > 0),          -- NULL allowed: rule quantity_missing
     unit_price         REAL    NOT NULL CHECK (unit_price > 0),
-    discount_rate REAL NOT NULL CHECK (discount_rate >= 0 AND discount_rate < 1),
+    discount_rate      REAL    NOT NULL CHECK (discount_rate >= 0 AND discount_rate < 1),
     discount_applied   INTEGER NOT NULL CHECK (discount_applied IN (0, 1)),
     total_amount       REAL    NOT NULL CHECK (total_amount > 0),
     tax_rate           REAL    NOT NULL CHECK (tax_rate BETWEEN 0 AND 1),
     tax_amount         REAL    NOT NULL CHECK (tax_amount >= 0)
 );
+
+-- Performance: SQLite indexes primary keys automatically, but not foreign keys.
+-- Every analysis joins or filters the fact on these columns; the cost (slightly slower inserts)
+-- suits a warehouse that is loaded rarely and queried often.
+CREATE INDEX IF NOT EXISTS idx_fact_sales_date        ON fact_sales(date_key);
+CREATE INDEX IF NOT EXISTS idx_fact_sales_store       ON fact_sales(store_key);
+CREATE INDEX IF NOT EXISTS idx_fact_sales_product     ON fact_sales(product_key);
+CREATE INDEX IF NOT EXISTS idx_fact_sales_customer    ON fact_sales(customer_key);
+CREATE INDEX IF NOT EXISTS idx_fact_sales_sales_staff ON fact_sales(sales_staff_key);
+CREATE INDEX IF NOT EXISTS idx_fact_sales_promotion   ON fact_sales(promotion_key);
+CREATE INDEX IF NOT EXISTS idx_fact_sales_dq_flags    ON fact_sales(dq_flags_key);
